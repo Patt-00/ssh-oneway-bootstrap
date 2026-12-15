@@ -73,12 +73,12 @@ function Assert-DeviceName([string]$Value) {
     return $normalized
 }
 
-function Start-ElevatedSelf {
+function Start-ElevatedSelf([hashtable]$BoundParameters) {
     if (-not $PSCommandPath) {
         throw 'Cannot self-elevate a piped (irm | iex) script. Save install-windows.ps1 to a file first, then run it.'
     }
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
-    foreach ($entry in $PSBoundParameters.GetEnumerator()) {
+    foreach ($entry in $BoundParameters.GetEnumerator()) {
         if ($entry.Key -eq 'TailscaleAuthKey') { continue }  # never pass secrets on a command line
         if ($entry.Value -is [switch]) {
             if ($entry.Value.IsPresent) { $argList += "-$($entry.Key)" }
@@ -253,7 +253,7 @@ try {
             exit 2
         }
         Stop-Transcript | Out-Null
-        Start-ElevatedSelf
+        Start-ElevatedSelf -BoundParameters $PSBoundParameters
     }
 
     # Re-resolve inside elevated session.
