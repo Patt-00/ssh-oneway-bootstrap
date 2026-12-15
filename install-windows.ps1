@@ -176,6 +176,36 @@ function Get-AuthorizedKeysPath([string]$User) {
     return @{ Mode = 'user'; Path = (Join-Path $homeDir '.ssh\authorized_keys') }
 }
 
+function Install-PortableOpenSsh {
+    # Fallback when the OpenSSH Server capability payload is unavailable
+    # (e.g. Tiny11/stripped images, Windows Update disabled): download the
+    # official Win32-OpenSSH zip from GitHub and install its sshd service.
+    Write-Warn2 'Capability method unavailable; using portable Win32-OpenSSH fallback.'
+    $release = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'cachyos-oneway-bootstrap' } -Uri 'https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/latest'
+    $asset = $release.assets | Where-Object { $_.name -eq 'OpenSSH-Win64.zip' } | Select-Object -First 1
+    if (-not $asset) { throw 'Could not find OpenSSH-Win64.zip in the latest Win32-OpenSSH release.' }
+    $tmp = Join-Path $env:TEMP ('Win32OpenSSH-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    try {
+        $zip = Join-Path $tmp 'OpenSSH-Win64.zip'
+        Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip
+        $stage = Join-Path $tmp 'extract'
+        Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
+        $installScript = Get-ChildItem -LiteralPath $stage -Recurse -Filter 'install-sshd.ps1' | Select-Object -First 1
+        if (-not $installScript) { throw 'install-sshd.ps1 not found inside OpenSSH-Win64.zip.' }
+        $srcDir = $installScript.Directory.FullName
+        $destDir = Join-Path $env:ProgramFiles 'OpenSSH'
+        if (Test-Path $destDir) { Remove-Item -LiteralPath $destDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $srcDir '*') -Destination $destDir -Recurse -Force
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $destDir 'install-sshd.ps1')
+        if ($LASTEXITCODE -ne 0) { throw "Win32-OpenSSH Install-SSHd.ps1 exited with code $LASTEXITCODE." }
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    return @{ Dir = $destDir; Config = (Join-Path $destDir 'sshd_config') }
+}
+
 try {
     if (-not $DeviceName) { $DeviceName = Assert-DeviceName $env:COMPUTERNAME } else { $DeviceName = Assert-DeviceName $DeviceName }
     $isAdmin = Test-IsAdministrator
@@ -187,7 +217,7 @@ try {
     if ($DryRun) {
         Write-Host 'DRY RUN - no changes will be made.' -ForegroundColor Yellow
         Write-Host "  Plan: install OpenSSH Server (capability), key-only sshd for user $SshUser, firewall TCP/22 from <AllowedSource>, CachyOS key fingerprint $CachyosExpectedFingerprint"
-        if ($SkipTailscale) { Write-Host '  Tailscale: skipped' } else { Write-Host '  Tailscale: install if missing, then join as hostname=$DeviceName' }
+        if ($SkipTailscale) { Write-Host '  Tailscale: skipped' } else { Write-Host "  Tailscale: install if missing, then join as hostname=$DeviceName" }
         foreach ($cap in @('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')) {
             try { $st = (Get-WindowsCapability -Online -Name $cap -ErrorAction Stop).State; Write-Host "  Capability $cap : $st" } catch { Write-Host "  Capability $cap : query failed ($($_.Exception.Message))" }
         }
@@ -216,6 +246,15 @@ try {
     $tailscaleExe = Join-Path $env:ProgramFiles 'Tailscale IPN\tailscale.exe'
 
     if ($Uninstall) {
+        # Portable installs keep sshd_config next to sshd.exe instead of
+        # under ProgramData\ssh; resolve whichever exists.
+        foreach ($cand in @((Join-Path $env:ProgramData 'ssh\sshd_config'), (Join-Path $env:ProgramFiles 'OpenSSH\sshd_config'))) {
+            if (Test-Path $cand) { $sshdConfig = $cand; break }
+        }
+        foreach ($candDir in @((Join-Path $env:WINDIR 'System32\OpenSSH'), (Join-Path $env:ProgramFiles 'OpenSSH'))) {
+            $candExe = Join-Path $candDir 'sshd.exe'
+            if (Test-Path $candExe) { $sshdExe = $candExe; break }
+        }
         Write-Step 'Uninstall: firewall rule'
         Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
         Write-Step 'Uninstall: restore default OpenSSH firewall rule'
@@ -257,12 +296,37 @@ try {
         $state = Get-WindowsCapability -Online -Name $cap
         if ($state.State -ne 'Installed') {
             Write-Host "  Installing $cap (may take a few minutes)..."
-            Add-WindowsCapability -Online -Name $cap | Out-Null
+            try {
+                Add-WindowsCapability -Online -Name $cap | Out-Null
+                Write-Ok $cap
+            } catch {
+                if ($cap -like 'OpenSSH.Server*') {
+                    Write-Warn2 "Server capability install failed ($($_.Exception.Message)); will try portable fallback."
+                } else { throw }
+            }
+        } else {
+            Write-Ok $cap
         }
-        Write-Ok $cap
     }
-    if (-not (Test-Path $sshdExe) -or -not (Test-Path $sshdConfig)) {
-        throw 'OpenSSH Server installed but sshd.exe/sshd_config not found (expected under System32\OpenSSH and ProgramData\ssh).'
+    $capSshd = Join-Path $env:WINDIR 'System32\OpenSSH\sshd.exe'
+    $capConfig = Join-Path $env:ProgramData 'ssh\sshd_config'
+    if ((Test-Path $capSshd) -and (Test-Path $capConfig)) {
+        $OpenSshDir = Join-Path $env:WINDIR 'System32\OpenSSH'
+        $sshdExe = $capSshd
+        $sshKeygen = Join-Path $OpenSshDir 'ssh-keygen.exe'
+        $sshdConfig = $capConfig
+        Write-Ok 'Using capability OpenSSH (System32\OpenSSH)'
+    } else {
+        Write-Step 'Portable Win32-OpenSSH fallback'
+        $portable = Install-PortableOpenSsh
+        $OpenSshDir = $portable.Dir
+        $sshdExe = Join-Path $OpenSshDir 'sshd.exe'
+        $sshKeygen = Join-Path $OpenSshDir 'ssh-keygen.exe'
+        $sshdConfig = $portable.Config
+        if (-not (Test-Path $sshdExe) -or -not (Test-Path $sshdConfig)) {
+            throw 'Portable OpenSSH install did not produce sshd.exe/sshd_config.'
+        }
+        Write-Ok "Using portable OpenSSH ($OpenSshDir)"
     }
 
     $tailscaleIp = ''
@@ -371,6 +435,7 @@ try {
     $result = [ordered]@{
         deviceName = $DeviceName; sshUser = $SshUser; allowedSource = $AllowedSource
         tailscaleIp = $tailscaleIp; cachyosKeyFingerprint = $CachyosExpectedFingerprint
+        openSshDir = $OpenSshDir; sshdConfig = $sshdConfig
         host = $env:COMPUTERNAME; time = (Get-Date -Format o)
     }
     ($result | ConvertTo-Json) | Set-Content -LiteralPath (Join-Path $StateDir 'result.json') -Encoding UTF8

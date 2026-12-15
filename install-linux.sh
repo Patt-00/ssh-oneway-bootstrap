@@ -33,15 +33,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$DEVICE_NAME" ]] || DEVICE_NAME="$(hostname -s | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9-')"
+[[ -n "$DEVICE_NAME" ]] || DEVICE_NAME="$(hostname -s | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')"
 [[ "$DEVICE_NAME" =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]] || die "Device name '$DEVICE_NAME' is not DNS-safe."
 [[ "$DEVICE_NAME" != "cachyos" ]] || die "Device name must not be cachyos."
 
 if [[ "$DRY_RUN" == 1 ]]; then
   step "Dry run (no changes)"
   log "user=$SSH_USER device=$DEVICE_NAME key=$CACHYOS_FINGERPRINT"
-  command -v sshd >/dev/null && log "sshd present: $(command -v sshd)" || log "sshd not installed yet"
-  command -v tailscale >/dev/null && log "tailscale present" || log "tailscale not installed yet"
+  if command -v sshd >/dev/null; then log "sshd present: $(command -v sshd)"; else log "sshd not installed yet"; fi
+  if command -v tailscale >/dev/null; then log "tailscale present"; else log "tailscale not installed yet"; fi
   exit 0
 fi
 
@@ -50,9 +50,6 @@ if [[ $EUID -ne 0 ]]; then
   die "Run with sudo: sudo bash install-linux.sh  (user-level access cannot install services/firewall)"
 fi
 id "$SSH_USER" >/dev/null 2>&1 || die "Local user '$SSH_USER' does not exist."
-
-SUDO=""
-command -v sudo >/dev/null && SUDO="sudo"
 
 # ---------- package manager ----------
 install_packages() {
