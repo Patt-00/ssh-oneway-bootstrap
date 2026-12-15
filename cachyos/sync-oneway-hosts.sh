@@ -14,6 +14,14 @@ OUT="$HOME/.ssh/config.d/oneway.conf"
 command -v tailscale >/dev/null || { echo "tailscale CLI not found on CachyOS" >&2; exit 1; }
 
 mkdir -p "$(dirname "$OUT")"
+# Make sure ~/.ssh/config includes the generated file (once).
+touch "$HOME/.ssh/config"
+if ! grep -qx 'Include config.d/oneway.conf' "$HOME/.ssh/config"; then
+  TMP_CFG="$(mktemp)"
+  { printf 'Include config.d/oneway.conf\n'; cat "$HOME/.ssh/config"; } > "$TMP_CFG"
+  mv "$TMP_CFG" "$HOME/.ssh/config"
+  chmod 600 "$HOME/.ssh/config"
+fi
 TMP="$(mktemp)"
 printf '# BEGIN cachyos-oneway generated - do not edit by hand\n' > "$TMP"
 

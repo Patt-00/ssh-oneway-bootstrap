@@ -458,16 +458,28 @@ try {
 
     Write-Step 'Host keys + sshd service'
     & $sshKeygen -A | Out-Null
+    # Some stripped images lack the machine ProgramData variable, which
+    # service-mode sshd needs to expand its default config/host-key paths.
+    if (-not [Environment]::GetEnvironmentVariable('ProgramData', 'Machine')) {
+        [Environment]::SetEnvironmentVariable('ProgramData', "$env:SystemDrive\ProgramData", 'Machine')
+        Write-Warn2 'Set missing machine ProgramData variable; a reboot may be needed for SCM to pick it up.'
+    }
     Set-Service -Name sshd -StartupType Automatic
+    $serviceOk = $true
     try {
         $svc = Get-Service -Name sshd
         if ($svc.Status -ne 'Running') { Start-Service -Name sshd }
         else { Restart-Service -Name sshd }
         (Get-Service -Name sshd).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+        Write-Ok 'sshd running (Automatic)'
     } catch {
-        throw "sshd service failed to start: $($_.Exception.Message) - in the guest, check 'Get-WinEvent -LogName OpenSSH/Operational'."
+        # Do not abort here: firewall + summary below still complete the
+        # configuration. (Observed on Tiny11: sshd runs fine in the
+        # foreground but its service exits 1067 in Session 0.)
+        $serviceOk = $false
+        Write-Warn2 "sshd service failed to start: $($_.Exception.Message)"
+        Write-Warn2 "Continuing; check 'Get-WinEvent -LogName OpenSSH/Operational' in the guest."
     }
-    Write-Ok 'sshd running (Automatic)'
 
     Write-Step 'Firewall: TCP/22 only from CachyOS source'
     Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
@@ -483,11 +495,17 @@ try {
     $result = [ordered]@{
         deviceName = $DeviceName; sshUser = $SshUser; allowedSource = $AllowedSource
         tailscaleIp = $tailscaleIp; cachyosKeyFingerprint = $CachyosExpectedFingerprint
-        openSshDir = $OpenSshDir; sshdConfig = $sshdConfig
+        openSshDir = $OpenSshDir; sshdConfig = $sshdConfig; sshdServiceRunning = $serviceOk
         host = $env:COMPUTERNAME; time = (Get-Date -Format o)
     }
     ($result | ConvertTo-Json) | Set-Content -LiteralPath (Join-Path $StateDir 'result.json') -Encoding UTF8
     Write-Host ''
+    if (-not $serviceOk) {
+        Write-Host 'INCOMPLETE: configuration and firewall are in place, but the sshd service did not start.' -ForegroundColor Yellow
+        Write-Host '  Try restarting the service later (Start-Service sshd) or reboot, then check the OpenSSH Operational log.'
+        Stop-Transcript | Out-Null
+        exit 1
+    }
     Write-Host "DONE. From CachyOS run:  ssh -i ~/.ssh/id_ed25519_cachyos_to_devices $SshUser@$DeviceName" -ForegroundColor Green
     if ($tailscaleIp) { Write-Host "     (or explicitly: ssh -i ~/.ssh/id_ed25519_cachyos_to_devices ${SshUser}@${tailscaleIp})" -ForegroundColor Green }
     Write-Host '     Reverse direction (this PC -> CachyOS) has no key here and password auth is off on CachyOS: it must fail.'
