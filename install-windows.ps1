@@ -183,7 +183,8 @@ function Install-PortableOpenSsh {
     # Fallback when the OpenSSH Server capability payload is unavailable
     # (e.g. Tiny11/stripped images, Windows Update disabled): download the
     # official Win32-OpenSSH zip from GitHub and install its sshd service.
-    Write-Warn2 'Capability method unavailable; using portable Win32-OpenSSH fallback.'
+    $zipSource = if ($PortableZipPath) { "local path $PortableZipPath" } elseif ($PortableZipUrl) { "url $PortableZipUrl" } else { 'GitHub latest release' }
+    Write-Warn2 "Capability method unavailable; using portable Win32-OpenSSH fallback (source: $zipSource)."
     $tmp = Join-Path $env:TEMP ('Win32OpenSSH-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     try {
@@ -206,9 +207,13 @@ function Install-PortableOpenSsh {
         $destDir = Join-Path $env:ProgramFiles 'OpenSSH'
         if (Test-Path $destDir) { Remove-Item -LiteralPath $destDir -Recurse -Force }
         New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $srcDir '*') -Destination $destDir -Recurse -Force
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $destDir 'install-sshd.ps1')
-        if ($LASTEXITCODE -ne 0) { throw "Win32-OpenSSH Install-SSHd.ps1 exited with code $LASTEXITCODE." }
+        Copy-Item -Path (Join-Path $srcDir '*') -Destination $destDir -Recurse -Force
+        # Win32-OpenSSH zip ships sshd_config_default only; sshd needs sshd_config.
+        $destConfig = Join-Path $destDir 'sshd_config'
+        if (-not (Test-Path $destConfig)) { Copy-Item -LiteralPath (Join-Path $destDir 'sshd_config_default') -Destination $destConfig -Force }
+        # Invoke in-process: a child powershell.exe -File with a space in
+        # "C:\Program Files\..." breaks native argument quoting on PS 5.1.
+        & (Join-Path $destDir 'install-sshd.ps1')
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -221,7 +226,7 @@ try {
     New-Item -ItemType Directory -Path $StateDir -Force -ErrorAction SilentlyContinue | Out-Null
     Start-Transcript -Path $LogFile -Append | Out-Null
 
-    Write-Step "Preflight: device=$DeviceName user=$SshUser admin=$isAdmin"
+    Write-Step "Preflight: device=$DeviceName user=$SshUser admin=$isAdmin zipUrlSet=$([bool]$PortableZipUrl) zipPathSet=$([bool]$PortableZipPath)"
 
     if ($DryRun) {
         Write-Host 'DRY RUN - no changes will be made.' -ForegroundColor Yellow
