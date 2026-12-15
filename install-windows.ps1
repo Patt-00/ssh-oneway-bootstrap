@@ -291,42 +291,46 @@ try {
     }
 
     # ---------------- Full install ----------------
-    Write-Step 'OpenSSH Client + Server capabilities'
-    foreach ($cap in @('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')) {
-        $state = Get-WindowsCapability -Online -Name $cap
-        if ($state.State -ne 'Installed') {
-            Write-Host "  Installing $cap (may take a few minutes)..."
-            try {
-                Add-WindowsCapability -Online -Name $cap | Out-Null
-                Write-Ok $cap
-            } catch {
-                if ($cap -like 'OpenSSH.Server*') {
-                    Write-Warn2 "Server capability install failed ($($_.Exception.Message)); will try portable fallback."
-                } else { throw }
-            }
-        } else {
-            Write-Ok $cap
-        }
-    }
+    # Order: existing capability install -> portable Win32-OpenSSH (fast,
+    # no Windows Update dependency; required on stripped images such as
+    # Tiny11 where the FoD payload is missing) -> capability as last resort.
+    Write-Step 'OpenSSH Server'
     $capSshd = Join-Path $env:WINDIR 'System32\OpenSSH\sshd.exe'
     $capConfig = Join-Path $env:ProgramData 'ssh\sshd_config'
-    if ((Test-Path $capSshd) -and (Test-Path $capConfig)) {
+    $capKeygen = Join-Path $env:WINDIR 'System32\OpenSSH\ssh-keygen.exe'
+    if ((Test-Path $capSshd) -and (Test-Path $capConfig) -and (Test-Path $capKeygen)) {
         $OpenSshDir = Join-Path $env:WINDIR 'System32\OpenSSH'
         $sshdExe = $capSshd
-        $sshKeygen = Join-Path $OpenSshDir 'ssh-keygen.exe'
+        $sshKeygen = $capKeygen
         $sshdConfig = $capConfig
-        Write-Ok 'Using capability OpenSSH (System32\OpenSSH)'
+        Write-Ok 'Using existing capability OpenSSH (System32\OpenSSH)'
     } else {
-        Write-Step 'Portable Win32-OpenSSH fallback'
-        $portable = Install-PortableOpenSsh
-        $OpenSshDir = $portable.Dir
-        $sshdExe = Join-Path $OpenSshDir 'sshd.exe'
-        $sshKeygen = Join-Path $OpenSshDir 'ssh-keygen.exe'
-        $sshdConfig = $portable.Config
-        if (-not (Test-Path $sshdExe) -or -not (Test-Path $sshdConfig)) {
-            throw 'Portable OpenSSH install did not produce sshd.exe/sshd_config.'
+        $portableError = $null
+        try {
+            $portable = Install-PortableOpenSsh
+            $OpenSshDir = $portable.Dir
+            $sshdExe = Join-Path $OpenSshDir 'sshd.exe'
+            $sshKeygen = Join-Path $OpenSshDir 'ssh-keygen.exe'
+            $sshdConfig = $portable.Config
+            if (-not (Test-Path $sshdExe) -or -not (Test-Path $sshdConfig) -or -not (Test-Path $sshKeygen)) {
+                throw 'Portable OpenSSH install did not produce sshd.exe/sshd_config/ssh-keygen.exe.'
+            }
+            Write-Ok "Using portable OpenSSH ($OpenSshDir)"
+        } catch {
+            $portableError = $_.Exception.Message
+            Write-Warn2 "Portable OpenSSH failed ($portableError); trying Windows capability as last resort."
+            $capName = 'OpenSSH.Server~~~~0.0.1.0'
+            $state = Get-WindowsCapability -Online -Name $capName
+            if ($state.State -ne 'Installed') { Add-WindowsCapability -Online -Name $capName | Out-Null }
+            if (-not (Test-Path $capSshd) -or -not (Test-Path $capConfig)) {
+                throw "OpenSSH Server unavailable. Portable error: $portableError"
+            }
+            $OpenSshDir = Join-Path $env:WINDIR 'System32\OpenSSH'
+            $sshdExe = $capSshd
+            $sshKeygen = $capKeygen
+            $sshdConfig = $capConfig
+            Write-Ok 'Using capability OpenSSH (System32\OpenSSH)'
         }
-        Write-Ok "Using portable OpenSSH ($OpenSshDir)"
     }
 
     $tailscaleIp = ''
