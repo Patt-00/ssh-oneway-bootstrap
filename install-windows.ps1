@@ -26,6 +26,8 @@ param(
     [string]$SshUser = $env:USERNAME,
     [string]$AllowedSource = '',
     [string]$TailscaleAuthKey = '',
+    [string]$PortableZipUrl = '',
+    [string]$PortableZipPath = '',
     [switch]$SkipTailscale,
     [switch]$SkipTailscaleLogin,
     [switch]$NoElevate,
@@ -36,6 +38,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'  # IWR progress bars spam the console host
 # CachyOS -> devices public key (private key lives only on CachyOS).
 $CachyosPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPdI0fH+VO797tDyQtLXgFdFtheeWvQ+0CUmwJtaoTWh cachyos-to-devices'
 $CachyosExpectedFingerprint = 'SHA256:MLtdcGPDSCrs2+arMM2lI7k8faQtoDwpQUgozHxx6w8'
@@ -181,14 +184,20 @@ function Install-PortableOpenSsh {
     # (e.g. Tiny11/stripped images, Windows Update disabled): download the
     # official Win32-OpenSSH zip from GitHub and install its sshd service.
     Write-Warn2 'Capability method unavailable; using portable Win32-OpenSSH fallback.'
-    $release = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'cachyos-oneway-bootstrap' } -Uri 'https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/latest'
-    $asset = $release.assets | Where-Object { $_.name -eq 'OpenSSH-Win64.zip' } | Select-Object -First 1
-    if (-not $asset) { throw 'Could not find OpenSSH-Win64.zip in the latest Win32-OpenSSH release.' }
     $tmp = Join-Path $env:TEMP ('Win32OpenSSH-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     try {
         $zip = Join-Path $tmp 'OpenSSH-Win64.zip'
-        Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip
+        if ($PortableZipPath -and (Test-Path $PortableZipPath)) {
+            Copy-Item -LiteralPath $PortableZipPath -Destination $zip -Force
+        } elseif ($PortableZipUrl) {
+            Invoke-WebRequest -UseBasicParsing -Uri $PortableZipUrl -OutFile $zip
+        } else {
+            $release = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'cachyos-oneway-bootstrap' } -Uri 'https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/latest'
+            $asset = $release.assets | Where-Object { $_.name -eq 'OpenSSH-Win64.zip' } | Select-Object -First 1
+            if (-not $asset) { throw 'Could not find OpenSSH-Win64.zip in the latest Win32-OpenSSH release.' }
+            Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip
+        }
         $stage = Join-Path $tmp 'extract'
         Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
         $installScript = Get-ChildItem -LiteralPath $stage -Recurse -Filter 'install-sshd.ps1' | Select-Object -First 1
