@@ -87,8 +87,12 @@ function Start-ElevatedSelf {
             $argList += "`"$($entry.Value)`""
         }
     }
+    # PS 5.1 Start-Process -Verb RunAs mangles array ArgumentList values;
+    # pass one pre-joined string instead (values above are already quoted).
+    $argString = $argList -join ' '
     Write-Host 'Requesting administrator approval (UAC)...' -ForegroundColor Yellow
-    $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argList -Wait -PassThru
+    Write-Host "Elevating: powershell.exe $argString"
+    $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argString -Wait -PassThru
     exit $proc.ExitCode
 }
 
@@ -128,7 +132,7 @@ function Install-Tailscale([string]$TailscalePath) {
         $expected = ((Get-Content -LiteralPath $checksumPath -Raw) -split '\s+')[0].ToLowerInvariant()
         $actual = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actual -ne $expected) { throw 'Tailscale installer checksum verification failed.' }
-        $proc = Start-Process -FilePath $installerPath -Wait -PassThru
+        $proc = Start-Process -FilePath $installerPath -ArgumentList '/quiet /norestart' -Wait -PassThru
         if ($proc.ExitCode -ne 0) { throw "Tailscale installer exited with code $($proc.ExitCode)." }
     } finally {
         Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -312,12 +316,21 @@ try {
     $capSshd = Join-Path $env:WINDIR 'System32\OpenSSH\sshd.exe'
     $capConfig = Join-Path $env:ProgramData 'ssh\sshd_config'
     $capKeygen = Join-Path $env:WINDIR 'System32\OpenSSH\ssh-keygen.exe'
+    $portSshd = Join-Path $env:ProgramFiles 'OpenSSH\sshd.exe'
+    $portConfig = Join-Path $env:ProgramFiles 'OpenSSH\sshd_config'
+    $portKeygen = Join-Path $env:ProgramFiles 'OpenSSH\ssh-keygen.exe'
     if ((Test-Path $capSshd) -and (Test-Path $capConfig) -and (Test-Path $capKeygen)) {
         $OpenSshDir = Join-Path $env:WINDIR 'System32\OpenSSH'
         $sshdExe = $capSshd
         $sshKeygen = $capKeygen
         $sshdConfig = $capConfig
         Write-Ok 'Using existing capability OpenSSH (System32\OpenSSH)'
+    } elseif ((Test-Path $portSshd) -and (Test-Path $portConfig) -and (Test-Path $portKeygen)) {
+        $OpenSshDir = Join-Path $env:ProgramFiles 'OpenSSH'
+        $sshdExe = $portSshd
+        $sshKeygen = $portKeygen
+        $sshdConfig = $portConfig
+        Write-Ok 'Using existing portable OpenSSH (Program Files\OpenSSH)'
     } else {
         $portableError = $null
         try {
