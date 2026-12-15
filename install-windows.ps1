@@ -185,10 +185,10 @@ function Install-PortableOpenSsh {
         } elseif ($PortableZipUrl) {
             Invoke-WebRequest -UseBasicParsing -Uri $PortableZipUrl -OutFile $zip
         } else {
-            $release = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'cachyos-oneway-bootstrap' } -Uri 'https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/latest'
-            $asset = $release.assets | Where-Object { $_.name -eq 'OpenSSH-Win64.zip' } | Select-Object -First 1
-            if (-not $asset) { throw 'Could not find OpenSSH-Win64.zip in the latest Win32-OpenSSH release.' }
-            Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip
+            # Pinned known-good production build (the repo's "latest" is a
+            # newer Preview whose service model fails on some images).
+            $pinnedUrl = 'https://github.com/PowerShell/Win32-OpenSSH/releases/download/v9.8.3.0p2-Preview/OpenSSH-Win64.zip'
+            Invoke-WebRequest -UseBasicParsing -Uri $pinnedUrl -OutFile $zip
         }
         $stage = Join-Path $tmp 'extract'
         Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
@@ -459,8 +459,14 @@ try {
     Write-Step 'Host keys + sshd service'
     & $sshKeygen -A | Out-Null
     Set-Service -Name sshd -StartupType Automatic
-    Start-Service -Name sshd
-    Restart-Service -Name sshd -ErrorAction SilentlyContinue
+    try {
+        $svc = Get-Service -Name sshd
+        if ($svc.Status -ne 'Running') { Start-Service -Name sshd }
+        else { Restart-Service -Name sshd }
+        (Get-Service -Name sshd).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+    } catch {
+        throw "sshd service failed to start: $($_.Exception.Message) - in the guest, check 'Get-WinEvent -LogName OpenSSH/Operational'."
+    }
     Write-Ok 'sshd running (Automatic)'
 
     Write-Step 'Firewall: TCP/22 only from CachyOS source'
