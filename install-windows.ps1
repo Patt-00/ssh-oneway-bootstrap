@@ -199,8 +199,11 @@ function Install-PortableOpenSsh {
         if (Test-Path $destDir) { Remove-Item -LiteralPath $destDir -Recurse -Force }
         New-Item -ItemType Directory -Path $destDir -Force | Out-Null
         Copy-Item -Path (Join-Path $srcDir '*') -Destination $destDir -Recurse -Force
-        # Win32-OpenSSH zip ships sshd_config_default only; sshd needs sshd_config.
-        $destConfig = Join-Path $destDir 'sshd_config'
+        # Win32-OpenSSH (portable) expects its config + host keys under
+        # %ProgramData%\ssh\, and the zip ships only sshd_config_default.
+        $progDataSshDir = Join-Path $env:ProgramData 'ssh'
+        New-Item -ItemType Directory -Path $progDataSshDir -Force | Out-Null
+        $destConfig = Join-Path $progDataSshDir 'sshd_config'
         if (-not (Test-Path $destConfig)) { Copy-Item -LiteralPath (Join-Path $destDir 'sshd_config_default') -Destination $destConfig -Force }
         # Invoke in-process: a child powershell.exe -File with a space in
         # "C:\Program Files\..." breaks native argument quoting on PS 5.1.
@@ -208,7 +211,7 @@ function Install-PortableOpenSsh {
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
-    return @{ Dir = $destDir; Config = (Join-Path $destDir 'sshd_config') }
+    return @{ Dir = $destDir; Config = $destConfig }
 }
 
 try {
@@ -322,7 +325,7 @@ try {
     $capConfig = Join-Path $env:ProgramData 'ssh\sshd_config'
     $capKeygen = Join-Path $env:WINDIR 'System32\OpenSSH\ssh-keygen.exe'
     $portSshd = Join-Path $env:ProgramFiles 'OpenSSH\sshd.exe'
-    $portConfig = Join-Path $env:ProgramFiles 'OpenSSH\sshd_config'
+    $portConfig = Join-Path $env:ProgramData 'ssh\sshd_config'
     $portKeygen = Join-Path $env:ProgramFiles 'OpenSSH\ssh-keygen.exe'
     if ((Test-Path $capSshd) -and (Test-Path $capConfig) -and (Test-Path $capKeygen)) {
         $OpenSshDir = Join-Path $env:WINDIR 'System32\OpenSSH'
@@ -403,6 +406,9 @@ try {
         }
     }
     if ($AllowedSource -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw 'AllowedSource is empty or invalid. Pass -AllowedSource <CachyOS IP> (e.g. its Tailscale 100.x address).' }
+
+    Write-Step 'Host keys (before config validation)'
+    & $sshKeygen -A | Out-Null
 
     Write-Step 'sshd_config (key-only, single user)'
     $configText = [IO.File]::ReadAllText($sshdConfig)
