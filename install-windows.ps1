@@ -73,26 +73,13 @@ function Assert-DeviceName([string]$Value) {
     return $normalized
 }
 
-function Start-ElevatedSelf([hashtable]$BoundParameters) {
+function Start-ElevatedSelf([string]$ArgumentString) {
     if (-not $PSCommandPath) {
         throw 'Cannot self-elevate a piped (irm | iex) script. Save install-windows.ps1 to a file first, then run it.'
     }
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
-    foreach ($entry in $BoundParameters.GetEnumerator()) {
-        if ($entry.Key -eq 'TailscaleAuthKey') { continue }  # never pass secrets on a command line
-        if ($entry.Value -is [switch]) {
-            if ($entry.Value.IsPresent) { $argList += "-$($entry.Key)" }
-        } else {
-            $argList += "-$($entry.Key)"
-            $argList += "`"$($entry.Value)`""
-        }
-    }
-    # PS 5.1 Start-Process -Verb RunAs mangles array ArgumentList values;
-    # pass one pre-joined string instead (values above are already quoted).
-    $argString = $argList -join ' '
     Write-Host 'Requesting administrator approval (UAC)...' -ForegroundColor Yellow
-    Write-Host "Elevating: powershell.exe $argString"
-    $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argString -Wait -PassThru
+    Write-Host "Elevating: powershell.exe $ArgumentString"
+    $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $ArgumentString -Wait -PassThru
     exit $proc.ExitCode
 }
 
@@ -252,8 +239,26 @@ try {
             Stop-Transcript | Out-Null
             exit 2
         }
+        # Build elevation args explicitly from the named variables at script
+        # scope. (Deriving them from $PSBoundParameters inside a helper
+        # function silently yields nothing on PS 5.1.)
+        $elevTokens = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+        if ($SkipTailscale) { $elevTokens += '-SkipTailscale' }
+        if ($SkipTailscaleLogin) { $elevTokens += '-SkipTailscaleLogin' }
+        if ($NoElevate) { $elevTokens += '-NoElevate' }
+        if ($DryRun) { $elevTokens += '-DryRun' }
+        if ($Uninstall) { $elevTokens += '-Uninstall' }
+        if ($RemoveTailscaleOnUninstall) { $elevTokens += '-RemoveTailscaleOnUninstall' }
+        if ($DisableSshdOnUninstall) { $elevTokens += '-DisableSshdOnUninstall' }
+        $elevTokens += '-DeviceName'; $elevTokens += "`"$DeviceName`""
+        $elevTokens += '-SshUser'; $elevTokens += "`"$SshUser`""
+        if ($AllowedSource) { $elevTokens += '-AllowedSource'; $elevTokens += "`"$AllowedSource`"" }
+        if ($PortableZipUrl) { $elevTokens += '-PortableZipUrl'; $elevTokens += "`"$PortableZipUrl`"" }
+        if ($PortableZipPath) { $elevTokens += '-PortableZipPath'; $elevTokens += "`"$PortableZipPath`"" }
+        # TailscaleAuthKey is deliberately NOT forwarded; the elevated
+        # process prompts for it privately if needed.
         Stop-Transcript | Out-Null
-        Start-ElevatedSelf -BoundParameters $PSBoundParameters
+        Start-ElevatedSelf -ArgumentString ($elevTokens -join ' ')
     }
 
     # Re-resolve inside elevated session.
