@@ -1,0 +1,7 @@
+# Never commit private keys or secrets
+*.key
+id_ed25519*
+!*.pub
+*.log
+result.json
+.env

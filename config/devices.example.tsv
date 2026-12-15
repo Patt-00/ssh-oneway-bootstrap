@@ -1,0 +1,5 @@
+# alias<TAB>tailscale-hostname<TAB>ssh-user<TAB>port
+# Copy to ~/.config/cachyos-oneway/devices.tsv on CachyOS and fill in.
+# win-vm-test	tiny11-test	test	22
+# lab-win01	lab-win01	<windows-user>	22
+# lab-linux01	lab-linux01	patt	22

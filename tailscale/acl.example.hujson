@@ -1,0 +1,30 @@
+{
+  // One-way SSH policy example — apply in the Tailscale admin console
+  // (Access Controls), after tagging devices. Do NOT auto-apply blindly:
+  // replace the CachyOS device IP/tag with your real values.
+  //
+  // Model:
+  //  - Tag CachyOS (the source) as tag:ssh-source
+  //  - Tag every enrolled target as tag:oneway-target
+  //  - Grant only applies source -> target :22. There is deliberately
+  //    NO rule from targets back to CachyOS.
+  "tagOwners": {
+    "tag:ssh-source": ["autogroup:admin"],
+    "tag:oneway-target": ["autogroup:admin"]
+  },
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["tag:ssh-source"],
+      "dst": ["tag:oneway-target:22"]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "accept",
+      "src": ["tag:ssh-source"],
+      "dst": ["tag:oneway-target"],
+      "users": ["autogroup:nonroot"]
+    }
+  ]
+}
